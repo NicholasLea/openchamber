@@ -11,10 +11,6 @@ const ACTIVE_CLASS = 'bg-interactive-selection text-interactive-selection-foregr
 const NAME_CLASS = 'min-w-0 truncate typography-ui-label';
 const FACT_CLASS = 'min-w-0 shrink truncate typography-meta text-muted-foreground';
 
-const revealWhenOpened = (node: HTMLDivElement | null): void => {
-  node?.scrollIntoView({ block: 'nearest' });
-};
-
 const RepositoryFacts: React.FC<{ repository: ProjectRepository }> = ({ repository }) => {
   const { t } = useI18n();
   const { branch, ahead, behind } = repository;
@@ -83,10 +79,17 @@ const MobileCleanRepositories: React.FC<{
   repositories: readonly ProjectRepository[];
   followsOthers: boolean;
   activeDirectory: string;
+  expanded: boolean;
+  onToggle: () => void;
   onActivate: (directory: string) => void;
-}> = ({ repositories, followsOthers, activeDirectory, onActivate }) => {
+}> = ({ repositories, followsOthers, activeDirectory, expanded, onToggle, onActivate }) => {
   const { t } = useI18n();
-  const [expanded, setExpanded] = React.useState(false);
+  const opening = React.useRef(false);
+  const revealWhenOpened = React.useCallback((node: HTMLDivElement | null) => {
+    if (!node || !opening.current) return;
+    opening.current = false;
+    node.scrollIntoView({ block: 'nearest' });
+  }, []);
   const count = repositories.length;
   if (count === 0) return null;
   const single = count === 1;
@@ -97,7 +100,10 @@ const MobileCleanRepositories: React.FC<{
     <div data-clean-repositories="">
       <button
         type="button"
-        onClick={() => setExpanded((previous) => !previous)}
+        onClick={() => {
+          opening.current = !expanded;
+          onToggle();
+        }}
         aria-expanded={expanded}
         className={cn(ROW_CLASS, 'text-muted-foreground')}
       >
@@ -131,9 +137,11 @@ export const MobileRepositoryListEnd: React.FC<{
   incomplete: boolean;
   followsOthers: boolean;
   activeDirectory: string;
+  cleanExpanded: boolean;
+  onToggleClean: () => void;
   onActivate: (directory: string) => void;
   onRetry: (directory: string) => void;
-}> = ({ clean, unread, incomplete, followsOthers, activeDirectory, onActivate, onRetry }) => {
+}> = ({ clean, unread, incomplete, followsOthers, activeDirectory, cleanExpanded, onToggleClean, onActivate, onRetry }) => {
   const { t } = useI18n();
   return (
     <>
@@ -144,6 +152,8 @@ export const MobileRepositoryListEnd: React.FC<{
         repositories={clean}
         followsOthers={followsOthers}
         activeDirectory={activeDirectory}
+        expanded={cleanExpanded}
+        onToggle={onToggleClean}
         onActivate={onActivate}
       />
       {incomplete ? (

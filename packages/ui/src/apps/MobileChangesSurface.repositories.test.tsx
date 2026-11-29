@@ -667,3 +667,32 @@ test('with only unreviewed files shown, a repository row counts what is listed u
   expect(view.repositoryRows().map((row) => row.getAttribute('data-repository-row'))).toEqual([root, api]);
   expect(counts()).toEqual(['0', '0']);
 }, 120_000);
+
+test('the row of repositories without changes stays open after a file was opened and closed with Back, and the list is not scrolled to it again', async () => {
+  const root = '/phone-clean-kept';
+  const [api, web, docs] = [`${root}/api`, `${root}/web`, `${root}/docs`];
+  const view = await mountChanges({ root, nested: [api, web, docs], statuses: project(root) });
+  await view.until(() => view.repositoryRows().length === 3);
+  const clean = () => view.container.querySelector<HTMLElement>('[data-clean-repositories] > button');
+  let reveals = 0;
+  const scrollIntoView = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = function reveal(this: HTMLElement) {
+    if (this.closest('[data-clean-repositories]')) reveals += 1;
+  };
+  try {
+    await view.click(clean());
+    await view.until(() => Boolean(view.rowOf(docs)));
+    expect(reveals).toBe(1);
+    await view.click(view.buttonIn(api, STAGE)?.closest<HTMLElement>('[role="button"]'));
+    await view.until(() => Boolean(view.button('Back')));
+    expect(view.repositoryRows().length).toBe(0);
+
+    await view.click(view.button('Back'));
+    await view.until(() => view.repositoryRows().length >= 3);
+    expect(clean()?.getAttribute('aria-expanded')).toBe('true');
+    expect(view.repositoryRows().map((row) => row.getAttribute('data-repository-row'))).toEqual([root, api, web, docs]);
+    expect(reveals).toBe(1);
+  } finally {
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+  }
+}, 120_000);

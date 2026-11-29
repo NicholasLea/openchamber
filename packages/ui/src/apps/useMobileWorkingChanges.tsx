@@ -41,6 +41,10 @@ export function useMobileWorkingChanges(options: {
   const fetchBranches = useGitStore((state) => state.fetchBranches);
   const [revertingPaths, setRevertingPaths] = React.useState<RepositoryPaths>(NO_MARKED_PATHS);
   const [revertingEverything, setRevertingEverything] = React.useState<ReadonlySet<string>>(NONE_REVERTING);
+  const [cleanOpenIn, setCleanOpenIn] = React.useState<string | null>(null);
+  const toggleClean = React.useCallback(() => {
+    setCleanOpenIn((previous) => (previous === rootDirectory ? null : rootDirectory));
+  }, [rootDirectory]);
   const activeRef = React.useRef(activeDirectory);
   activeRef.current = activeDirectory;
   const revertingRef = React.useRef(revertingEverything);
@@ -186,12 +190,14 @@ export function useMobileWorkingChanges(options: {
         incomplete={discovery?.kind === 'listed' && discovery.completeness === 'incomplete'}
         followsOthers={shown.length > 0 || unread.length > 0}
         activeDirectory={activeDirectory}
+        cleanExpanded={cleanOpenIn === rootDirectory}
+        onToggleClean={toggleClean}
         onActivate={onActivate}
         onRetry={(directory) => retryRead?.(directory)}
       />
     );
     return { before, after: [...waiting, ...(note ? [{ key: 'repositories-note', node: note }] : []), { key: 'repositories-end', node: end }] };
-  }, [activeDirectory, discovery, lists, onActivate, retryRead, shown, withoutChanges, withoutCleanRead]);
+  }, [activeDirectory, cleanOpenIn, discovery, lists, onActivate, retryRead, rootDirectory, shown, toggleClean, withoutChanges, withoutCleanRead]);
 
   const active = lists ? listed.find((entry) => entry.directory === activeDirectory) ?? null : null;
   const revertIn = React.useMemo(
