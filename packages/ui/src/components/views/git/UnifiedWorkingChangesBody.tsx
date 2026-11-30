@@ -465,7 +465,7 @@ export const UnifiedWorkingChangesBody: React.FC<UnifiedWorkingChangesBodyProps>
         isReviewed={isReviewed(entry)}
         onToggleReviewed={(_path, diff) => toggleAndAdvance(entry, diff)}
         {...findPropsFor(entry)}
-        leadingAction={
+        trailingAction={
           <StageActionButton
             symbol={group.actionSymbol}
             label={group.getActionLabel(file.path)}
