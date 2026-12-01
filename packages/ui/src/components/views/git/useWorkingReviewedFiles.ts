@@ -5,6 +5,7 @@ import { buildDiffFileFingerprint, reviewedFilesScopeKey, type ReviewedFileFinge
 import { useReviewedFilesStore } from '@/stores/useReviewedFilesStore';
 import { toWorkingFileEntry } from '../diffView/diffData';
 import type { DiffData, FileEntry } from '../diffView/types';
+import { useLinesOwed } from './useLinesOwed';
 import type { WorkingChangesGroup } from './workingChangeGroups';
 import { workingSectionId, type WorkingEntry, type WorkingSection } from './workingEntry';
 
@@ -29,10 +30,10 @@ export function useWorkingReviewedFiles({ runtimeKey, groups, onReviewedChange }
   groups: readonly WorkingChangesGroup[];
   onReviewedChange?: (entry: WorkingEntry, reviewed: boolean) => void;
 }): WorkingReviewedFiles {
+  const linesOwed = useLinesOwed(groups);
   const lanes = React.useMemo(() => {
     const listed: Lane[] = [];
     for (const repository of new Set(groups.map((group) => group.repository))) {
-      const counted = groups.some((group) => group.repository === repository && group.diffStats !== undefined);
       for (const section of SECTIONS) {
         const files = new Map<string, FileEntry>();
         for (const group of groups) {
@@ -42,14 +43,14 @@ export function useWorkingReviewedFiles({ runtimeKey, groups, onReviewedChange }
         listed.push({
           id: workingSectionId(repository, section),
           scopeKey: reviewedFilesScopeKey(runtimeKey, repository, { kind: 'working-tree', scope: section === 'staged' ? 'staged' : 'working' }),
-          ready: counted,
+          ready: !linesOwed.has(repository),
           files,
           fingerprints: new Map([...files].map(([path, file]) => [path, buildDiffFileFingerprint(file)])),
         });
       }
     }
     return listed;
-  }, [groups, runtimeKey]);
+  }, [groups, linesOwed, runtimeKey]);
 
   const reviewedIn = useReviewedFilesLanes(lanes);
   const reviewed = React.useMemo(() => new Map(lanes.map((lane, index) => [lane.id, reviewedIn[index] ?? NOT_REVIEWED])), [lanes, reviewedIn]);

@@ -134,6 +134,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
         }, [directory, file.path])
     );
     const setDiff = useGitStore((state) => state.setDiff);
+    const beginDiffRead = useGitStore((state) => state.beginDiffRead);
     const fetchStatus = useGitStore((state) => state.fetchStatus);
     const setDiffFileLayout = useUIStore((state) => state.setDiffFileLayout);
 
@@ -305,7 +306,8 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
         const canonicalRequest = hunkEligible && loadFullFiles && actionPatch === null && git.getGitDiff
             ? git.getGitDiff(directory, { path: file.path, staged, contextLines: DEFAULT_CONTEXT_DIFF_LINES, previousPath: file.previousPath }).then((response) => response.diff)
             : Promise.resolve(actionPatch);
-        const fetchPromise = Promise.all([displayRequest, canonicalRequest]);
+        const endRead = staged ? undefined : beginDiffRead(directory, file.path);
+        const fetchPromise = Promise.all([displayRequest, canonicalRequest]).finally(endRead);
         const timeoutMs = DIFF_REQUEST_TIMEOUT_MS;
         let timeout: ReturnType<typeof setTimeout> | undefined;
         const timeoutPromise = new Promise<never>((_, reject) => {
@@ -362,12 +364,13 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(({
 
         return () => {
             cancelled = true;
+            endRead?.();
             clearTimeout(timeout);
             if (lastDiffRequestRef.current === requestKey) {
                 lastDiffRequestRef.current = null;
             }
         };
-    }, [actionPatch, actionSubmodule, contentRevision, diffVersion, hunkEligible, isDiffCurrent, patchScope, comparisonDiff, desiredContextMode, diffData, diffDataMatchesContextMode, diffRetryNonce, directory, fetchStatus, file.path, file.previousPath, fileStatusKey, git, initialDiffData, isExpanded, isMounted, loadFullFiles, localDiffLoadFailure, setDiff, staged, t, visible]);
+    }, [actionPatch, actionSubmodule, beginDiffRead, contentRevision, diffVersion, hunkEligible, isDiffCurrent, patchScope, comparisonDiff, desiredContextMode, diffData, diffDataMatchesContextMode, diffRetryNonce, directory, fetchStatus, file.path, file.previousPath, fileStatusKey, git, initialDiffData, isExpanded, isMounted, loadFullFiles, localDiffLoadFailure, setDiff, staged, t, visible]);
 
     const handleToggle = React.useCallback(() => {
         handleOpenChange(!isExpanded);

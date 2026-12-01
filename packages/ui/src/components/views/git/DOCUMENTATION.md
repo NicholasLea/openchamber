@@ -374,10 +374,17 @@ operation contracts belong to the runtime APIs and source-control modules.
   (`apps/useMobileChangesReview.ts`). A narrow row is a `WorkingChangeRow`
   addressed by its section's id, which names the repository too.
 - A repository's marks are shown, pruned and changed only once its status
-  carries line counts. A repository that is not active is read light first,
-  a light status lists its files with no counts, and a mark's fingerprint
-  holds the counts: reconciling then would delete every mark of that
-  repository on its first read after a reload.
+  came from a full read (`useLinesOwed`, the store's `linesOwed`). A
+  repository that is not active is read light first, a light status lists its
+  files with no counts, and a mark's fingerprint holds the counts:
+  reconciling then would delete every mark of that repository on its first
+  read after a reload. The signal is the kind of read, never whether counts
+  are present: the VS Code runtime's status carries no line counts at all,
+  and waiting for counts there left every file unmarkable.
+- A row of such a repository holds its diff until the full read lands
+  (`awaitsLineCounts`). `MultiFileDiffEntry` keys a diff read on the file's
+  line counts, so a diff opened on a light status was read again when the
+  counts arrived.
 - With the Unreviewed files only filter on, a repository's row counts the
   files its sections show. When the filter leaves no file and repositories
   are listed, the rows, the clean row and the Retry row stay, with the

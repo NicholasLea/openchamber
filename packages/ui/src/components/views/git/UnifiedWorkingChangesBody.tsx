@@ -12,6 +12,7 @@ import { GitDiffFindBar } from './GitDiffFindBar';
 import { useWorkingFocus } from './useWorkingFocus';
 import { useWorkingDiffNavigation } from './useWorkingDiffNavigation';
 import { useWorkingReviewedFiles } from './useWorkingReviewedFiles';
+import { useLinesOwed } from './useLinesOwed';
 import { toWorkingFileEntry } from '../diffView/diffData';
 import { changesTreeFileOrder } from './changesTree';
 import type { WorkingFocusRequest } from './useUnifiedGitPanel';
@@ -361,6 +362,7 @@ export const UnifiedWorkingChangesBody: React.FC<UnifiedWorkingChangesBodyProps>
   const observeRow = useIntersectionRows(narrowScrollerRef, narrowScroller !== null, ROW_OVERSCAN_PX);
 
   const wideSettled = useSettledFlag(isWide);
+  const linesOwed = useLinesOwed(groups);
   const wideDiffRef = React.useRef<HTMLDivElement | null>(null);
   const narrowListRef = React.useRef<HTMLDivElement | null>(null);
 
@@ -448,7 +450,7 @@ export const UnifiedWorkingChangesBody: React.FC<UnifiedWorkingChangesBodyProps>
         hideWhitespace={diffHideWhitespace}
         isSelected={false}
         isExpanded
-        isMounted={wideSettled}
+        isMounted={wideSettled && !linesOwed.has(group.repository)}
         hideExpandChevron
         onSelect={ignore}
         onExpandedChange={ignore}
@@ -632,6 +634,7 @@ export const UnifiedWorkingChangesBody: React.FC<UnifiedWorkingChangesBodyProps>
                               wrapLines={diffWrapLines}
                               hideWhitespace={diffHideWhitespace}
                               isExpanded={isExpanded}
+                              awaitsLineCounts={linesOwed.has(group.repository)}
                               isOpeningInEditor={openingEditor?.repository === group.repository && openingEditor.path === file.path}
                               contentRevision={contentRevisionOf(group.repository, file.path)}
                               isReviewed={isReviewed(entry)}

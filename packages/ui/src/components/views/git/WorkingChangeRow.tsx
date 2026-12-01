@@ -50,6 +50,7 @@ type WorkingChangeRowProps = {
   wrapLines: boolean;
   hideWhitespace: boolean;
   isExpanded: boolean;
+  awaitsLineCounts: boolean;
   isOpeningInEditor: boolean;
   contentRevision: number;
   isReviewed: boolean;
@@ -67,7 +68,7 @@ const noopSelect = () => {};
 const noopRegisterSection = () => {};
 
 export const WorkingChangeRow = React.memo<WorkingChangeRowProps>(({
-  groupId, staged, file, directory, commentLabel, visible, layout, wrapLines, hideWhitespace, isExpanded, isOpeningInEditor,
+  groupId, staged, file, directory, commentLabel, visible, layout, wrapLines, hideWhitespace, isExpanded, awaitsLineCounts, isOpeningInEditor,
   contentRevision, isReviewed, actionSymbol, actionLabel, showRevert, isReverting, registerSectionRef,
   observeRow, initiallyNear, actions, registerViewerRef, onFindWordRequest, onFullContextChange, findReveal,
 }) => {
@@ -126,7 +127,7 @@ export const WorkingChangeRow = React.memo<WorkingChangeRowProps>(({
           hideWhitespace={hideWhitespace}
           isSelected={false}
           isExpanded={isExpanded}
-          isMounted={isExpanded}
+          isMounted={isExpanded && !awaitsLineCounts}
           onSelect={noopSelect}
           onExpandedChange={onExpandedChange}
           retentionRef={retentionRef}

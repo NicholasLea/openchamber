@@ -987,11 +987,11 @@ Core model:
 - active runtime owns one `directories` map keyed by directory
 - each directory entry contains:
   - repo detection, and `repoUnreadable`: Git's message when Git could not tell whether the directory is a repository (`GIT_REPOSITORY_UNREADABLE`; a refused `safe.directory`, a Git that cannot start, a timeout). `isGitRepo` stays `null` then and every git surface shows `GitRepositoryUnreadableState` for the project root (Git's words, a retry, no "Initialize Git"), never a "not a repository" answer. A nested repository selected under the root that Git cannot read is dropped like a stale selection instead, so the picker stays reachable. A directory whose status is already on screen keeps it through one such failed read and shows the state on the next one in a row; one known only from a cache, with no status yet, shows it at once instead of waiting forever. Any answer from Git clears it.
-  - status
+  - status, and `linesOwed`: the status came from a light read and no full read has landed yet, so it lists files without line counts. It is set from the mode of the read, never from whether `diffStats` is present, because the VS Code runtime's full status carries none. The first counts of such a status are not a change to its files: they keep cached diffs and `lastStatusChange`, where comparing against missing counts used to mark every file changed.
   - branches
   - log
   - identity
-  - diff cache
+  - diff cache; `beginDiffRead` lets a view that reads a diff itself name it as in flight, so `prefetchDiffs` skips it
   - per-directory loading flags
   - freshness timestamps
 

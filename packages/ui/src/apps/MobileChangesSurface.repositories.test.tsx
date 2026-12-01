@@ -4,7 +4,7 @@ import { plugin } from 'bun';
 import { Window } from 'happy-dom';
 import type { MobileChangesInitialDiff } from '@/hooks/useMobileChangesNavigation';
 import type { GitStatus } from '@/lib/api/types';
-import { changed, comparisonRoutes, connectGitHub, createRepositoriesServer, remoteRoutes, staged, status, type Route } from '@/components/views/git/repositoriesServer.fixture';
+import { changed, comparisonRoutes, connectGitHub, countsOf, createRepositoriesServer, remoteRoutes, staged, status, type Route } from '@/components/views/git/repositoriesServer.fixture';
 
 // Bun does not implement Vite's worker URL imports.
 plugin({ name: 'mobile-changes-worker-url', setup(build) {
@@ -321,13 +321,15 @@ test('the detail screen reads a file of a nested repository from that repository
     if (target) useInlineCommentDraftStore.getState().clearDrafts(target);
     useSessionUIStore.setState({ currentSessionId: null });
   }));
-  const diffReads = () => view.requests.filter((request) => request.startsWith('/api/git/file-diff'));
+  // Counted from the tap: the root is active when the pane mounts, and its own files are read ahead.
+  const readsOfTheFile = (from: number) => view.fileReads.slice(from).filter((read) => read.endsWith(' src/index.ts'));
 
+  const beforeTheWebFile = view.fileReads.length;
   await view.click(view.buttonIn(web, STAGE)?.closest<HTMLElement>('[role="button"]'));
   await view.until(() => Boolean(view.button('Back')));
-  await view.until(() => diffReads().length > 0);
+  await view.until(() => readsOfTheFile(beforeTheWebFile).length > 0);
   await view.until(() => view.container.textContent?.includes('a note on the web file') === true);
-  expect(diffReads()).toEqual(['/api/git/file-diff /web']);
+  expect(readsOfTheFile(beforeTheWebFile)).toEqual(['/web src/index.ts']);
   expect(view.container.textContent).not.toContain('a note on the root file');
   expect(view.container.textContent).not.toContain('Separate Git repository');
   expect(view.container.textContent).not.toContain('File is no longer changed');
@@ -337,9 +339,10 @@ test('the detail screen reads a file of a nested repository from that repository
   expect(view.rowOf(web)?.getAttribute('aria-current')).toBe('true');
   expect(view.activeName()).toBe('web');
 
+  const beforeTheRootFile = view.fileReads.length;
   await view.click(view.buttonIn(root, STAGE)?.closest<HTMLElement>('[role="button"]'));
-  await view.until(() => view.container.textContent?.includes('a note on the root file') === true);
-  expect(diffReads()).toEqual(['/api/git/file-diff /web', '/api/git/file-diff ']);
+  await view.until(() => view.container.textContent?.includes('a note on the root file') === true && view.fileReads.includes('/ src/index.ts'));
+  expect(['', '/ src/index.ts']).toContain(readsOfTheFile(beforeTheRootFile).join());
   expect(view.container.textContent).not.toContain('a note on the web file');
 }, 120_000);
 
@@ -351,9 +354,9 @@ test('a file of another repository opens from that repository while the pane is 
 
   await view.click(view.buttonIn(web, STAGE)?.closest<HTMLElement>('[role="button"]'));
   await view.until(() => Boolean(view.button('Back')));
-  await view.until(() => view.requests.some((request) => request.startsWith('/api/git/file-diff')));
+  await view.until(() => view.fileReads.includes('/web src/index.ts'));
   await view.frame();
-  expect(view.requests.filter((request) => request.startsWith('/api/git/file-diff'))).toEqual(['/api/git/file-diff /web']);
+  expect(view.fileReads.filter((read) => read.endsWith(' src/index.ts'))).toEqual(['/web src/index.ts']);
   expect(view.container.textContent).not.toContain('File is no longer changed');
 }, 120_000);
 
@@ -369,7 +372,8 @@ test('the row of a repository the search did not list still opens to the note ab
 
   await view.click(folderRow);
   await view.until(() => view.container.textContent?.includes('Separate Git repository') === true);
-  expect(view.requests.filter((request) => request.startsWith('/api/git/file-diff'))).toEqual(['/api/git/file-diff ']);
+  expect(view.fileReads.length).toBeGreaterThan(0);
+  expect(view.fileReads.every((read) => read === '/ vendor/')).toBe(true);
 }, 120_000);
 
 test('a sync is reported with its repository and refreshes it when another repository is made active while it runs', async () => {
@@ -413,17 +417,16 @@ test('a link to a file opens it from the repository that holds it, whichever rep
 
   await view.click(view.rowOf(web));
   await view.until(() => view.activeName() === 'web');
+  const readsOfTheFile = (from = 0) => view.fileReads.slice(from).filter((read) => read.endsWith(' src/index.ts'));
   await view.openLink('src/index.ts');
-  await view.until(() => view.fileReads.length === 1);
-  expect(view.fileReads).toEqual(['/ src/index.ts']);
-  expect(location()).toBe('index.tssrc');
+  await view.until(() => view.fileReads.includes('/ src/index.ts') && location() === 'index.tssrc');
   expect(failed()).toBe(false);
   await view.click(view.button('Back'));
 
+  const beforeTheWebLink = view.fileReads.length;
   await view.openLink('web/src/index.ts');
-  await view.until(() => view.fileReads.length === 2);
-  expect(view.fileReads[1]).toBe('/web src/index.ts');
-  expect(location()).toBe('index.tsweb/src');
+  await view.until(() => view.fileReads.includes('/web src/index.ts') && location() === 'index.tsweb/src');
+  expect(readsOfTheFile(beforeTheWebLink).every((read) => read === '/web src/index.ts')).toBe(true);
   expect(failed()).toBe(false);
   await view.click(view.button('Back'));
 
@@ -434,7 +437,7 @@ test('a link to a file opens it from the repository that holds it, whichever rep
   await view.frame();
   expect(location()).toBe('index.tsweb/src');
   expect(failed()).toBe(false);
-  expect(view.fileReads.slice(2).filter((read) => !read.startsWith('/web '))).toEqual([]);
+  expect(readsOfTheFile(beforeTheWebLink).every((read) => read === '/web src/index.ts')).toBe(true);
 }, 120_000);
 
 test('a folder whose repositories are never picked automatically lists them and shows nothing bound to the folder until one is active', async () => {
@@ -620,13 +623,13 @@ test('a file marked reviewed on the detail screen is marked in its own repositor
   const [api, web] = [`${root}/api`, `${root}/web`];
   const view = await mountChanges({ root, nested: [api, web], statuses: project(root).slice(0, 3) });
   await view.until(() => view.repositoryRows().length === 3);
-  const diffReads = () => view.requests.filter((request) => request.startsWith('/api/git/file-diff'));
+  const readsOfTheFile = () => view.fileReads.filter((read) => read.endsWith(' src/index.ts'));
 
   await view.click(view.buttonIn(api, STAGE)?.closest<HTMLElement>('[role="button"]'));
   await view.until(() => Boolean(view.button('Mark as reviewed')));
   await view.click(view.button('Mark as reviewed'));
-  await view.until(() => diffReads().includes('/api/git/file-diff /web'));
-  expect(diffReads()).toEqual(['/api/git/file-diff /api', '/api/git/file-diff /web']);
+  await view.until(() => readsOfTheFile().includes('/web src/index.ts'));
+  expect(readsOfTheFile()).toEqual(['/api src/index.ts', '/web src/index.ts']);
 
   await view.click(view.button('Back'));
   await view.until(() => view.repositoryRows().length === 3);
@@ -649,7 +652,7 @@ test('with only unreviewed files shown, a repository row counts what is listed u
   const review = (directory: string, path: string) => act(async () => {
     useReviewedFilesStore.getState().markReviewed(
       reviewedFilesScopeKey(getRuntimeKey(), directory, { kind: 'working-tree', scope: 'working' }), path,
-      buildDiffFileFingerprint(toWorkingFileEntry(changed(path), 'working', { staged: {}, working: {} })),
+      buildDiffFileFingerprint(toWorkingFileEntry(changed(path), 'working', countsOf([changed(path)]))),
     );
   });
   const counts = () => [root, api].map((directory) => view.rowOf(directory)?.querySelector('[aria-label$="changed file"], [aria-label$="changed files"]')?.textContent);
@@ -695,4 +698,39 @@ test('the row of repositories without changes stays open after a file was opened
   } finally {
     HTMLElement.prototype.scrollIntoView = scrollIntoView;
   }
+}, 120_000);
+
+test('a file opened in a repository whose line counts have not arrived yet is read once, whether the counts land after its diff or while the diff is on its way', async () => {
+  const counts = '/api/git/status/batch full';
+  const diff = '/api/git/file-diff';
+  const { useGitStore } = await import('@/stores/useGitStore');
+  const stateOf = (directory: string) => useGitStore.getState().directories.get(directory);
+  const openIn = async (root: string, hold: string[]) => {
+    const web = `${root}/web`;
+    const view = await mountChanges({ root, nested: [`${root}/api`, web], statuses: project(root).slice(0, 3), hold });
+    await view.until(() => view.repositoryRows().length === 3 && view.held(counts) === 1);
+    expect(stateOf(web)?.linesOwed).toBe(true);
+    await view.click(view.buttonIn(web, STAGE)?.closest<HTMLElement>('[role="button"]'));
+    await view.until(() => Boolean(view.button('Back')));
+    return { view, web, readsOfTheFile: () => view.fileReads.filter((read) => read === '/web src/index.ts') };
+  };
+
+  const after = await openIn('/phone-counts-after', [counts]);
+  await after.view.until(() => stateOf(after.web)?.diffCache.has('src/index.ts') === true);
+  after.view.release(counts);
+  await after.view.until(() => stateOf(after.web)?.linesOwed === false);
+  expect(stateOf(after.web)?.diffCache.has('src/index.ts')).toBe(true);
+  expect(after.readsOfTheFile()).toEqual(['/web src/index.ts']);
+  await after.view.click(after.view.button('Back'));
+
+  const during = await openIn('/phone-counts-during', [counts, diff]);
+  await during.view.until(() => during.view.held(diff) > 0);
+  during.view.release(counts);
+  await during.view.until(() => stateOf(during.web)?.linesOwed === false && during.view.fileReads.includes('/web src/app.ts'));
+  expect(during.readsOfTheFile()).toEqual(['/web src/index.ts']);
+  await during.view.until(() => {
+    while (during.view.held(diff) > 0) during.view.release(diff);
+    return stateOf(during.web)?.diffCache.has('src/index.ts') === true;
+  });
+  expect(during.readsOfTheFile()).toEqual(['/web src/index.ts']);
 }, 120_000);

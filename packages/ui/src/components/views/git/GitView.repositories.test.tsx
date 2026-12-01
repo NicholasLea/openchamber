@@ -156,7 +156,7 @@ const mountGitView = async (options: {
     return `${(owner ?? '').slice(root.length) || '/'} ${header.querySelector('button[aria-label^="Stage "], button[aria-label^="Unstage "]')?.getAttribute('aria-label')?.replace(/^(Stage|Unstage) /, '')}`;
   });
   return {
-    container, dom, posted: server.posted, requests: server.requests, statusReads: server.statusReads, statuses: server.statuses, release: server.release, held: server.held,
+    container, dom, posted: server.posted, requests: server.requests, fileReads: server.fileReads, statusReads: server.statusReads, statuses: server.statuses, release: server.release, held: server.held,
     until, frames, repositoryRows, rowOf, stageButtonIn, scope: (next: PendingDiffScope) => act(async () => chooseScope(next)), commitTitle, click, messageField, draft, activate, writeDraft, button,
     repositoryOf, headerIn, expandedFiles,
   };
@@ -717,7 +717,9 @@ test('a push remembered for one repository is not reused for a push in another',
   expect(view.posted.filter((post) => post.route === 'commit').map((post) => post.directory)).toEqual([api, web]);
   expect(view.posted.filter((post) => post.route === 'push').map((post) => post.directory)).toEqual([api, web]);
   await view.until(() => reported.length === 4);
-  expect(reported).toEqual(['success: Commit created (in api)', 'success: Pushed (in api)', 'success: Commit created', 'success: Pushed']);
+  // The push line is worded by the hour and the weekday; what is owed here is the repository it names.
+  expect([reported[0], reported[2]]).toEqual(['success: Commit created (in api)', 'success: Commit created']);
+  expect([reported[1], reported[3]].map((line) => [line.startsWith('success: '), line.endsWith(' (in api)'), line.includes(' (in ')])).toEqual([[true, true, true], [true, false, false]]);
 }, 120_000);
 
 test('a sync finishes, is reported and refreshes its repository when another repository is opened while it runs', async () => {
@@ -1165,4 +1167,69 @@ test('a file marked reviewed in a repository that is not active stays marked whe
   await act(async () => again.headerIn(api, 'src/index.ts')?.focus());
   await again.until(() => Boolean(check(again)));
   expect(check(again)?.getAttribute('aria-label')).toBe('Unmark as reviewed');
+}, 120_000);
+
+test('a file is marked reviewed where the status never carries line counts', async () => {
+  const root = '/project-no-counts';
+  const web = `${root}/web`;
+  const uncounted = (answer: GitStatus): GitStatus => ({ ...answer, diffStats: undefined });
+  const view = await mountGitView({
+    root, nested: [web], complete: true,
+    statuses: [[root, uncounted(status('main', [changed('README.md')]))], [web, uncounted(status('main', [changed('src/index.ts')]))]],
+  });
+  await view.until(() => view.repositoryRows().length === 2);
+  const check = (directory: string, path: string) => view.headerIn(directory, path)?.closest('[data-review-file-path]')
+    ?.querySelector<HTMLElement>('button[aria-label="Mark as reviewed"], button[aria-label="Unmark as reviewed"]');
+  const shows = async (directory: string, path: string) => {
+    await act(async () => view.headerIn(directory, path)?.focus());
+    await view.until(() => Boolean(check(directory, path)));
+    return check(directory, path)?.getAttribute('aria-label');
+  };
+
+  await view.click(view.headerIn(root, 'README.md'));
+  expect(await shows(root, 'README.md')).toBe('Mark as reviewed');
+  await view.click(check(root, 'README.md'));
+  await view.until(() => view.expandedFiles().includes('/web src/index.ts'));
+  expect(await shows(root, 'README.md')).toBe('Unmark as reviewed');
+  expect(await shows(web, 'src/index.ts')).toBe('Mark as reviewed');
+  await view.click(check(web, 'src/index.ts'));
+  await view.until(() => !view.expandedFiles().includes('/web src/index.ts'));
+  expect(await shows(web, 'src/index.ts')).toBe('Unmark as reviewed');
+}, 120_000);
+
+test('a diff opened in a repository whose line counts have not arrived yet is read once, when they arrive', async () => {
+  const root = '/project-early-open';
+  const web = `${root}/web`;
+  const counts = '/api/git/status full /web';
+  const { useGitStore } = await import('@/stores/useGitStore');
+  const view = await mountGitView({ root, nested: [web, `${root}/docs`], complete: true, statuses: sharedPathProject(root), hold: [counts] });
+  await view.until(() => view.repositoryRows().length === 2 && view.held(counts) === 1);
+  const diffReads = () => view.requests.filter((request) => request === '/api/git/diff /web');
+  expect(useGitStore.getState().directories.get(web)?.linesOwed).toBe(true);
+
+  await view.click(view.headerIn(web, 'src/index.ts'));
+  await view.until(() => view.expandedFiles().includes('/web src/index.ts'));
+  await view.until(() => {
+    while (view.held(counts) > 0) view.release(counts);
+    return useGitStore.getState().directories.get(web)?.linesOwed === false && diffReads().length > 0;
+  });
+  expect(diffReads()).toEqual(['/api/git/diff /web']);
+}, 120_000);
+
+test('a diff on its way is not read again when its repository becomes active and the rest of its files are read ahead', async () => {
+  const root = '/project-read-ahead';
+  const web = `${root}/web`;
+  const diff = '/api/git/diff';
+  const { useGitStore } = await import('@/stores/useGitStore');
+  const view = await mountGitView({
+    root, nested: [web], complete: true, hold: [diff],
+    statuses: [[root, status('main', [changed('README.md')])], [web, status('main', [changed('src/index.ts'), changed('src/app.ts')])]],
+  });
+  await view.until(() => view.repositoryRows().length === 2 && useGitStore.getState().directories.get(web)?.linesOwed === false);
+  const diffReads = () => view.requests.filter((request) => request === '/api/git/diff /web');
+
+  await view.click(view.headerIn(web, 'src/index.ts'));
+  await view.until(() => diffReads().length > 0 && view.fileReads.includes('/web src/app.ts'));
+  expect(view.fileReads.filter((read) => read === '/web src/index.ts')).toEqual([]);
+  expect(diffReads()).toEqual(['/api/git/diff /web']);
 }, 120_000);

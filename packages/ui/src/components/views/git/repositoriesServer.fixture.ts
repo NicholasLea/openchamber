@@ -24,8 +24,17 @@ const patchOf = (path: string, added: string): string => [
 // A light read answers without line counts, as the server's does.
 const answerIn = (mode: string | null | undefined, { diffStats, ...light }: GitStatus): GitStatus => (mode === 'light' ? light : { ...light, diffStats });
 
+// A full read counts the lines of every file, as the server's does.
+const countsIn = (files: StatusFile[], held: (file: StatusFile) => string): Record<string, { insertions: number; deletions: number }> => (
+  Object.fromEntries(files.filter((file) => held(file).trim() !== '' && held(file) !== '?').map((file) => [file.path, { insertions: 1, deletions: 0 }]))
+);
+export const countsOf = (files: StatusFile[]): NonNullable<GitStatus['diffStats']> => ({
+  staged: countsIn(files, (file) => file.index), working: countsIn(files, (file) => file.working_dir),
+});
+const holding = (before: GitStatus, files: StatusFile[]): GitStatus => ({ ...before, files, diffStats: countsOf(files) });
+
 export const status = (branch: string, files: StatusFile[] = []): GitStatus => ({
-  current: branch, tracking: null, ahead: 0, behind: 0, isClean: files.length === 0, files, diffStats: { staged: {}, working: {} },
+  current: branch, tracking: null, ahead: 0, behind: 0, isClean: files.length === 0, files, diffStats: countsOf(files),
 });
 
 const ENDPOINT = { displayUrl: 'https://example.com/team/repo.git', fingerprint: 'f'.repeat(43) };
@@ -84,8 +93,12 @@ export const remoteRoutes = (name: string): Route => {
 // revert and commit. Staging moves a file to the index, and reverting drops it,
 // in what the next status read answers, and a commit drops what was staged. A
 // held path waits for the test to release it, with the answer the test gives or
-// its usual one; `routes` answers what only one test needs. `requests` lists
-// every request in order, as its path and its directory inside the root.
+// its usual one; a status route is also held by its mode alone, as
+// `<path> full` or `<path> light`, and by its mode in one repository, as
+// `<path> full /web`. `routes` answers what only one test needs.
+// `requests` lists every request in order, as its path and its directory inside
+// the root; `fileReads` lists the file diffs asked for, as repository and path,
+// counted when asked, held or not.
 export const createRepositoriesServer = (
   root: string, nested: string[], complete: boolean | undefined, statuses: Map<string, GitStatus>, hold: string[], routes: Route | undefined,
 ) => {
@@ -102,9 +115,12 @@ export const createRepositoriesServer = (
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     const inRoot = (candidate: string | null) => candidate === root || Boolean(candidate?.startsWith(`${root}/`));
     requests.push(`${url.pathname} ${(directory ?? '').slice(root.length)}`);
-    if (hold.includes(url.pathname)) {
+    if (url.pathname === '/api/git/file-diff') fileReads.push(`${(directory ?? '').slice(root.length) || '/'} ${url.searchParams.get('path') ?? ''}`);
+    const inMode = `${url.pathname} ${url.searchParams.get('mode') ?? body.mode ?? 'full'}`;
+    const heldAs = [url.pathname, inMode, `${inMode} ${(directory ?? '').slice(root.length)}`].find((name) => hold.includes(name));
+    if (heldAs) {
       const answer = await new Promise<Response | undefined>((resolve) => {
-        waiting.set(url.pathname, [...(waiting.get(url.pathname) ?? []), resolve]);
+        waiting.set(heldAs, [...(waiting.get(heldAs) ?? []), resolve]);
       });
       if (answer) return answer;
     }
@@ -116,7 +132,6 @@ export const createRepositoriesServer = (
         return Response.json({ diff: diffOf(url.searchParams.get('path') ?? ''), submodule: null });
       case '/api/git/file-diff': {
         const path = url.searchParams.get('path') ?? '';
-        fileReads.push(`${(directory ?? '').slice(root.length) || '/'} ${path}`);
         if (path.endsWith('/')) return Response.json({ error: 'A repository of its own', code: 'nested_repository' }, { status: 422 });
         const answer = statuses.get(directory ?? '')?.files.some((file) => file.path === path);
         if (!answer) return Response.json({ error: 'No such change', code: 'path_not_found' }, { status: 404 });
@@ -153,10 +168,7 @@ export const createRepositoriesServer = (
         posted.push({ route: 'stage', directory, body });
         const before = statuses.get(directory ?? '');
         if (before) {
-          statuses.set(directory ?? '', {
-            ...before,
-            files: before.files.map((file) => ((body.paths ?? []).includes(file.path) ? { ...file, index: 'M', working_dir: ' ' } : file)),
-          });
+          statuses.set(directory ?? '', holding(before, before.files.map((file) => ((body.paths ?? []).includes(file.path) ? { ...file, index: 'M', working_dir: ' ' } : file))));
         }
         return Response.json({ success: true });
       }
@@ -165,20 +177,20 @@ export const createRepositoriesServer = (
         const before = statuses.get(directory ?? '');
         const moved = [...(body.paths ?? []), ...(body.path ? [body.path] : [])];
         if (before) {
-          statuses.set(directory ?? '', { ...before, files: before.files.map((file) => (moved.includes(file.path) ? { ...file, index: ' ', working_dir: 'M' } : file)) });
+          statuses.set(directory ?? '', holding(before, before.files.map((file) => (moved.includes(file.path) ? { ...file, index: ' ', working_dir: 'M' } : file))));
         }
         return Response.json({ success: true });
       }
       case '/api/git/revert': {
         posted.push({ route: 'revert', directory, body });
         const before = statuses.get(directory ?? '');
-        if (before) statuses.set(directory ?? '', { ...before, files: before.files.filter((file) => file.path !== body.path) });
+        if (before) statuses.set(directory ?? '', holding(before, before.files.filter((file) => file.path !== body.path)));
         return Response.json({ success: true });
       }
       case '/api/git/commit': {
         posted.push({ route: 'commit', directory, body });
         const before = statuses.get(directory ?? '');
-        if (before) statuses.set(directory ?? '', { ...before, files: before.files.filter((file) => !(body.files ?? []).includes(file.path)) });
+        if (before) statuses.set(directory ?? '', holding(before, before.files.filter((file) => !(body.files ?? []).includes(file.path))));
         return Response.json({ success: true, commit: 'abc1234', branch: 'main', summary: { changes: 1, insertions: 1, deletions: 0 } });
       }
       default:

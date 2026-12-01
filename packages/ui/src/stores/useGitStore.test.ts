@@ -56,6 +56,7 @@ const createDirectoryState = (status: GitStatus): DirectoryGitState => ({
   isGitRepo: true,
   repoUnreadable: null,
   status,
+  linesOwed: false,
   branches: null,
   log: null,
   identity: null,
@@ -130,6 +131,46 @@ describe('useGitStore', () => {
     await read();
     answer = light('HEAD');
     expect(await read({ mode: 'light' })).toMatchObject({ current: 'HEAD', ahead: 0, aheadBase: null });
+  });
+
+  test('a full read that carries no line counts still updates a branch without upstream', async () => {
+    const uncounted = (ahead: number): GitStatus => ({ ...createStatus(), current: 'feature', ahead, aheadBase: 'origin/main' });
+    let answer = uncounted(4);
+    const git = createGitApi(async () => answer);
+    const read = async () => {
+      await useGitStore.getState().fetchStatus('/repo', git, { force: true });
+      return useGitStore.getState().getDirectoryState('/repo');
+    };
+
+    expect((await read())?.status).toMatchObject({ ahead: 4 });
+    answer = uncounted(5);
+    expect(await read()).toMatchObject({ status: { ahead: 5 }, linesOwed: false });
+  });
+
+  test('the first line counts of a repository read light before are no change to its files, and later counts are', async () => {
+    const files: GitStatus['files'] = [{ path: 'src/a.ts', index: ' ', working_dir: 'M' }];
+    const counted = (insertions: number): GitStatus => createStatus({ staged: {}, working: { 'src/a.ts': { insertions, deletions: 0 } } }, files);
+    let answer = createStatus(undefined, files);
+    const git = createGitApi(async () => answer);
+    const read = async (options?: { mode: 'light' }) => {
+      await useGitStore.getState().fetchStatus('/repo', git, { force: true, ...options });
+      return useGitStore.getState().getDirectoryState('/repo');
+    };
+    const cached = () => useGitStore.getState().getDiff('/repo', 'src/a.ts') !== null;
+
+    expect(await read({ mode: 'light' })).toMatchObject({ linesOwed: true });
+    useGitStore.getState().setDiff('/repo', 'src/a.ts', { original: 'a\n', modified: 'b\n', submodule: null });
+    const before = useGitStore.getState().getDirectoryState('/repo')?.lastStatusChange;
+
+    answer = counted(1);
+    const first = await read();
+    expect(first).toMatchObject({ linesOwed: false, status: { diffStats: { working: { 'src/a.ts': { insertions: 1 } } } } });
+    expect(first?.lastStatusChange).toBe(before);
+    expect(cached()).toBe(true);
+
+    answer = counted(2);
+    await read();
+    expect(cached()).toBe(false);
   });
 
   test('recheckRepository re-probes a directory whose non-repository answer is still fresh', async () => {

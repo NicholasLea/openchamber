@@ -13,6 +13,7 @@ import type {
 import { getDeferredSafeStorage, listStorageKeys } from '@/stores/utils/safeStorage';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { GitDirectoriesUnsupportedError, listGitDirectories, type GitDirectoriesListing } from '@/lib/gitDirectories';
+import { beginDiffRead, dropIdleDiffReads, inFlightDiffReads } from './gitDiffReads';
 import { mergeGitStatus } from './gitStatusMerge';
 import { selectNestedRepos, type NestedRepoDiscoveryEntry } from './nestedRepoDiscovery';
 import { notifyGitStatusInvalidated, subscribeGitStatusInvalidations } from '@/lib/gitStatusInvalidation';
@@ -51,6 +52,7 @@ interface DirectoryGitState {
   isGitRepo: boolean | null;
   repoUnreadable: string | null;
   status: GitStatus | null;
+  linesOwed: boolean;
   branches: GitBranch | null;
   log: GitLogResponse | null;
   identity: GitIdentitySummary | null;
@@ -97,6 +99,7 @@ interface GitStore {
   clearDiffCache: (directory: string, filePaths?: string[]) => void;
   fetchAllDiffs: (directory: string, git: GitAPI) => Promise<void>;
   prefetchDiffs: (directory: string, git: GitAPI, filePaths: string[], options?: { maxFiles?: number }) => Promise<void>;
+  beginDiffRead: (directory: string, filePath: string) => () => void;
 
   setLogMaxCount: (directory: string, maxCount: number) => void;
 
@@ -124,7 +127,6 @@ interface GitAPI {
   getGitFileDiff?: (directory: string, options: { path: string; staged?: boolean; previousPath?: string }) => Promise<GitFileDiffResponse>;
 }
 
-const inFlightDiffFetchesByDirectory = new Map<string, Set<string>>();
 const diffFetchGenerationByDirectory = new Map<string, number>();
 const inFlightStatusFetches = new Map<string, { promise: Promise<boolean>; statusMutationRevision: number }>();
 const inFlightEnsureAllByDirectory = new Map<string, Promise<void>>();
@@ -197,21 +199,13 @@ const bumpDiffFetchGeneration = (directory: string): number => {
   return next;
 };
 
-const getInFlightDiffs = (directory: string): Set<string> => {
-  const key = runtimeDirectoryKey(getRuntimeKey(), directory);
-  const existing = inFlightDiffFetchesByDirectory.get(key);
-  if (existing) {
-    return existing;
-  }
-  const created = new Set<string>();
-  inFlightDiffFetchesByDirectory.set(key, created);
-  return created;
-};
+const getInFlightDiffs = (directory: string): Set<string> => inFlightDiffReads(runtimeDirectoryKey(getRuntimeKey(), directory));
 
 const createEmptyDirectoryState = (): DirectoryGitState => ({
   isGitRepo: null,
   repoUnreadable: null,
   status: null,
+  linesOwed: false,
   branches: null,
   log: null,
   identity: null,
@@ -525,7 +519,7 @@ const hasStatusChanged = (oldStatus: GitStatus | null, newStatus: GitStatus | nu
   return false;
 };
 
-const getChangedFilePaths = (oldStatus: GitStatus | null, newStatus: GitStatus | null): Set<string> => {
+const getChangedFilePaths = (oldStatus: GitStatus | null, newStatus: GitStatus | null, linesWereOwed: boolean): Set<string> => {
   const changed = new Set<string>();
   if (!newStatus) return changed;
 
@@ -551,7 +545,7 @@ const getChangedFilePaths = (oldStatus: GitStatus | null, newStatus: GitStatus |
     }
   }
 
-  if (newStatus.diffStats !== undefined) {
+  if (newStatus.diffStats !== undefined && !linesWereOwed) {
     const oldStats = oldStatus?.diffStats;
     const newStats = newStatus.diffStats;
 
@@ -695,9 +689,7 @@ export const useGitStore = create<GitStore>()(
         directoriesAskingRemotes.clear();
         inFlightNestedRepoDiscovery.clear();
         unreadableReadsInARow.clear();
-        for (const [key, requests] of inFlightDiffFetchesByDirectory) {
-          if (requests.size === 0) inFlightDiffFetchesByDirectory.delete(key);
-        }
+        dropIdleDiffReads();
         diffFetchGenerationByDirectory.clear();
         set({
           runtimeKey,
@@ -791,6 +783,7 @@ export const useGitStore = create<GitStore>()(
                 isGitRepo: false,
                 repoUnreadable: null,
                 status: null,
+                linesOwed: false,
                 isLoadingStatus: false,
                 lastRepoCheckAt: now,
                 lastStatusFetch: now,
@@ -811,13 +804,15 @@ export const useGitStore = create<GitStore>()(
             if (getWorktreeBootstrapState(directory)?.status === 'pending') return false;
 
             const latestState = get().directories.get(directory) ?? createEmptyDirectoryState();
-            const mergedStatus = mergeGitStatus(latestState.status, newStatus);
+            const light = statusFetchMode === 'light';
+            const mergedStatus = mergeGitStatus(latestState.status, newStatus, light);
+            const linesOwed = light && (latestState.status === null || latestState.linesOwed);
             if (hasStatusChanged(latestState.status, mergedStatus)) {
               statusChanged = true;
               const newDirectories = new Map(get().directories);
               const currentDirState = newDirectories.get(directory) ?? createEmptyDirectoryState();
 
-              const changedPaths = getChangedFilePaths(currentDirState.status, newStatus);
+              const changedPaths = getChangedFilePaths(currentDirState.status, newStatus, currentDirState.linesOwed);
               const indexStatusChanged = hasIndexStatusChanged(currentDirState.status, newStatus);
 
               const oldPaths = new Set((currentDirState.status?.files ?? []).map((f) => f.path));
@@ -845,6 +840,7 @@ export const useGitStore = create<GitStore>()(
                 isGitRepo: true,
                 repoUnreadable: null,
                 status: mergedStatus,
+                linesOwed,
                 diffCache: nextDiffCache,
                 indexRevision: indexStatusChanged ? currentDirState.indexRevision + 1 : currentDirState.indexRevision,
                 lastRepoCheckAt: shouldProbeRepository ? now : currentDirState.lastRepoCheckAt,
@@ -860,6 +856,7 @@ export const useGitStore = create<GitStore>()(
                 ...currentDirState,
                 isGitRepo: true,
                 repoUnreadable: null,
+                linesOwed,
                 lastRepoCheckAt: shouldProbeRepository ? now : currentDirState.lastRepoCheckAt,
                 lastStatusFetch: Date.now(),
                 lastStatusChange: currentDirState.lastStatusChange,
@@ -876,7 +873,7 @@ export const useGitStore = create<GitStore>()(
               const currentDirState = get().directories.get(directory) ?? createEmptyDirectoryState();
               if (currentDirState.isGitRepo !== true || !currentDirState.status || readsInARow > 1) {
                 const newDirectories = new Map(get().directories);
-                newDirectories.set(directory, { ...currentDirState, isGitRepo: null, repoUnreadable: unreadable, status: null });
+                newDirectories.set(directory, { ...currentDirState, isGitRepo: null, repoUnreadable: unreadable, status: null, linesOwed: false });
                 set({ directories: newDirectories });
               }
             }
@@ -1199,10 +1196,12 @@ export const useGitStore = create<GitStore>()(
         await get().prefetchDiffs(directory, git, limitedFilesToFetch, { maxFiles: DIFF_PREFETCH_MAX_FILES });
       },
 
+      beginDiffRead: (directory, filePath) => beginDiffRead(runtimeDirectoryKey(getRuntimeKey(), directory), filePath),
+
       prefetchDiffs: async (directory, git, filePaths, options = {}) => {
         const dirState = get().directories.get(directory);
         if (!dirState?.status?.files || dirState.status.files.length === 0 || filePaths.length === 0) return;
-        if (!git.getGitFileDiff) return;
+        if (!git.getGitFileDiff || dirState.linesOwed) return;
 
         const { maxFiles = DIFF_PREFETCH_FOCUS_MAX_FILES } = options;
         const availablePaths = new Set(dirState.status.files.map((file) => file.path));

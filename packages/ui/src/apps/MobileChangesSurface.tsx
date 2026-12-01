@@ -219,7 +219,7 @@ export const MobileChangesPane: React.FC<MobileChangesPaneProps> = ({ rootDirect
   const fetchStatus = useGitStore((state) => state.fetchStatus);
   const fetchBranches = useGitStore((state) => state.fetchBranches);
   const prefetchDiffs = useGitStore((state) => state.prefetchDiffs);
-  const getDiff = useGitStore((state) => state.getDiff);
+  const beginDiffRead = useGitStore((state) => state.beginDiffRead);
   const setDiff = useGitStore((state) => state.setDiff);
 
   const runtimeKey = useGitStore((state) => state.runtimeKey);
@@ -647,16 +647,22 @@ export const MobileChangesPane: React.FC<MobileChangesPaneProps> = ({ rootDirect
     return () => window.clearTimeout(timeoutId);
   }, [changeEntries, currentDirectory, git, mode, prefetchDiffs, stagedChangeEntries, visibleChangePaths, visible]);
 
+  const detailIsDiff = route.type === 'diff';
+  const detailIsStaged = route.type === 'diff' && route.staged;
+  const detailIsKnown = detail !== null;
+  const detailIsCached = selectedDiff !== null;
+  const detailPreviousPath = selectedFileEntry?.previousPath;
+  const detailContentChange = useGitStore((state) => state.directories.get(detailDirectory)?.lastStatusChange ?? 0);
   React.useEffect(() => {
     if (!visible) return;
-    if (route.type !== 'diff') {
+    if (!detailIsDiff) {
       setDiffLoadError(null);
       return;
     }
-    if (!detail) return;
-    const cacheKey = diffCacheKey(detailPath, route.staged);
+    if (!detailIsKnown) return;
+    const cacheKey = diffCacheKey(detailPath, detailIsStaged);
     setUnavailablePath(null);
-    if (!detailDirectory || getDiff(detailDirectory, cacheKey)) {
+    if (!detailDirectory || detailIsCached) {
       setDiffLoadError(null);
       return;
     }
@@ -668,8 +674,8 @@ export const MobileChangesPane: React.FC<MobileChangesPaneProps> = ({ rootDirect
       setDiffLoadError('Diff is unavailable on this runtime');
       return;
     }
-    const previousPath = detailFiles.find((entry) => entry.path === detailPath)?.previousPath;
-    void git.getGitFileDiff(detailDirectory, { path: detailPath, staged: route.staged || undefined, previousPath })
+    const endRead = beginDiffRead(detailDirectory, cacheKey);
+    void git.getGitFileDiff(detailDirectory, { path: detailPath, staged: detailIsStaged || undefined, previousPath: detailPreviousPath })
       .then((response) => {
         if (cancelled) return;
         setDiff(detailDirectory, cacheKey, {
@@ -689,12 +695,14 @@ export const MobileChangesPane: React.FC<MobileChangesPaneProps> = ({ rootDirect
           void fetchStatus(detailDirectory, git, { force: true, silent: true });
         }
         setDiffLoadError(error instanceof Error ? error.message : String(error));
-      });
+      })
+      .finally(endRead);
 
     return () => {
       cancelled = true;
+      endRead();
     };
-  }, [detail, detailDirectory, detailFiles, detailPath, diffRetryNonce, fetchStatus, getDiff, git, route, setDiff, visible]);
+  }, [beginDiffRead, detailContentChange, detailDirectory, detailIsCached, detailIsDiff, detailIsKnown, detailIsStaged, detailPath, detailPreviousPath, diffRetryNonce, fetchStatus, git, setDiff, visible]);
 
   const handleSyncAction = async (action: Exclude<SyncAction, null>, remote?: GitRemote, forceChoose = false) => {
     if (!currentDirectory) return;
